@@ -142,11 +142,11 @@ add `--reset` to start over.
 A run prints (illustrative, abridged):
 
 ```
-wallet-recovery 0.1.0
+wallet-recovery 0.1.1
 wallet: wallet.dat | charset: full | lengths 1-12 | workers: 16
 state file: wr-state.json | checkpoint every 30s
-[12:03:04] running  tried 1,204,832  speed 3,912 pw/s  len 4  eta 41d 03:11:07
-[12:03:34] running  tried 1,321,456  speed 3,884 pw/s  len 4  eta 41d 00:58:44
+[12:03:04] running  tried 1,204,832  speed 3,912 pw/s  len 4  eta 41d 03:11:07  trying "a#x2" "Kd0 " (+14)
+[12:03:34] running  tried 1,321,456  speed 3,884 pw/s  len 4  eta 41d 00:58:44  trying "zq!7" "p&y3" (+14)
 [12:03:34] checkpoint saved
 ...
 password found: hunter2
@@ -156,6 +156,10 @@ password written to password.txt
 - Startup banner: version, wallet/charset/length range, worker count, state-file path.
 - Periodic progress lines with tried count, speed (passwords/s), current length, ETA — and
   `checkpoint saved` notices.
+- `trying=` shows a live sample of the passwords being tested right now: up to three
+  quoted candidates (spaces inside quotes are real), a `(+N)` marker for the remaining
+  workers, `-` before the first sample. Purely informational — the engine never skips or
+  reorders candidates because of it.
 - Final line: `password found: <pw>` or an exhaustion notice when the whole space was covered.
 - `--quiet` trims this down to progress lines and the result; errors always go to stderr.
 

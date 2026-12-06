@@ -6,8 +6,9 @@
 
 **Offline brute-force recovery of forgotten Bitcoin Core `wallet.dat` passwords** — 1–12 characters over the full printable ASCII charset (including the space character), running entirely on your own hardware.
 
-- **Desktop CLI** for Linux, Windows and macOS (`wallet-recovery`).
-- **Native Android app** (Kotlin + Jetpack Compose) that cracks in the background via a foreground service, with live progress notifications and Pause / Resume / Stop actions.
+- **Desktop CLI** for Linux, Windows and macOS (`wallet-recovery`), with a live `trying=` readout
+  of the passwords being tested right now.
+- **Native Android app** (Kotlin + Jetpack Compose) that cracks in the background via a foreground service, with live progress notifications, a "Trying now" candidate readout and Pause / Resume / Stop actions.
 
 > [!WARNING]
 > **This tool is for recovering access to a wallet you own.** Do not use it on wallet files you have no right to access.
@@ -154,13 +155,18 @@ nohup ./wallet-recovery run --wallet wallet.dat --charset full \
 - **Interactive keys** while running in the foreground: `p` pause, `r` resume, `s` stop, `q` quit.
 - On Unix you can also send `SIGUSR1` (pause) / `SIGUSR2` (resume).
 
+Every progress line ends with a `trying=` segment — a live sample of the passwords currently
+being tested (e.g. `trying="ab3" "cd4!" (+14)`), so you can watch the search sweeping through
+the space.
+
 ## Android quick start
 
 1. Install `wallet-recovery-v<version>-android.apk` (contains native libraries for **arm64-v8a** and **x86_64**).
 2. Copy your `wallet.dat` onto the device and pick it in the app.
 3. Configure charset and length range, then tap **Start**.
 4. The search runs as a **foreground service**: a persistent progress notification shows speed,
-   progress and ETA, with **Pause / Resume / Stop** action buttons.
+   progress and ETA, with **Pause / Resume / Stop** action buttons. The Status card also shows
+   a live **"Trying now"** sample of the candidates being tested.
 5. On success you get a high-priority **"Password Found"** notification; the password is also
    written to `password.txt` under
    `Android/data/io.github.secretarrow.walletrecovery/files/Documents/` (app external files).

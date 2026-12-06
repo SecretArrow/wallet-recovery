@@ -101,6 +101,10 @@ pub struct EngineStatus {
     pub eta_ms: Option<u64>,
     pub found_password: Option<String>,
     pub last_error: Option<String>,
+    /// Latest candidate each worker is testing, one entry per worker slot
+    /// (display only, best-effort: entries are sampled from the hot loop and
+    /// may lag a few candidates; empty until the worker's first publish).
+    pub current_candidates: Vec<String>,
 }
 
 struct RateStats {
@@ -121,6 +125,10 @@ struct Inner {
     // work distribution
     cursor: Mutex<u128>,
     worker_pos: Mutex<Vec<u128>>,
+    /// Latest candidate each worker is testing (display only). One mutex per
+    /// worker: writers never contend with each other, only with the status
+    /// reader (which locks each slot for a microsecond).
+    current: Vec<Mutex<Vec<u8>>>,
 
     // state & stats
     state: Mutex<EngineState>,
@@ -207,6 +215,7 @@ impl Engine {
             park_cv: Condvar::new(),
             cursor: Mutex::new(next_index),
             worker_pos: Mutex::new(vec![u128::MAX; workers]),
+            current: (0..workers).map(|_| Mutex::new(Vec::new())).collect(),
             state: Mutex::new(state),
             state_cv: Condvar::new(),
             started_at: Mutex::new(None),
@@ -312,6 +321,11 @@ impl Engine {
         {
             let mut slots = self.inner.worker_pos.lock().unwrap();
             *slots = vec![u128::MAX; self.workers];
+        }
+        // Reset the display slots so stale candidates from a previous run
+        // are not shown before the new workers publish their first sample.
+        for slot in &self.inner.current {
+            slot.lock().unwrap().clear();
         }
         let mut handles = self.inner.handles.lock().unwrap();
         handles.retain(|h| !h.is_finished());
@@ -423,6 +437,12 @@ impl Engine {
         } else {
             None
         };
+        let current_candidates = self
+            .inner
+            .current
+            .iter()
+            .map(|slot| display_candidate(&slot.lock().unwrap()))
+            .collect();
         EngineStatus {
             state: st,
             tried,
@@ -433,6 +453,7 @@ impl Engine {
             eta_ms,
             found_password: self.found_password(),
             last_error: self.inner.error.lock().unwrap().clone(),
+            current_candidates,
         }
     }
 
@@ -568,7 +589,11 @@ fn worker_loop(inner: Arc<Inner>, cfg: Arc<EngineConfig>, batch: u64, id: usize)
             }
 
             cfg.space.index_to_password(i, &mut buf);
+            if i & 0xF == 0 {
+                publish_current(&inner, id, &buf);
+            }
             if cfg.target.verify(&buf) {
+                publish_current(&inner, id, &buf);
                 report_found(&inner, &cfg, &buf);
                 publish_pos(&inner, id, Some(i + 1));
                 break 'outer;
@@ -595,6 +620,23 @@ fn publish_pos(inner: &Inner, id: usize, pos: Option<u128>) {
             slots[id] = p;
         }
     }
+}
+
+/// Store the candidate a worker is about to verify into its display slot.
+fn publish_current(inner: &Inner, id: usize, candidate: &[u8]) {
+    let mut slot = inner.current[id].lock().unwrap();
+    slot.clear();
+    slot.extend_from_slice(candidate);
+}
+
+/// Convert raw candidate bytes into a display-safe string: lossy UTF-8 with
+/// control characters (possible in custom charsets) replaced by `?`, so a
+/// console or JSON consumer never receives escape sequences or newlines.
+fn display_candidate(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 fn park(inner: &Inner) {
@@ -725,4 +767,29 @@ fn elapsed_ms(inner: &Inner) -> u64 {
         started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0)
     };
     acc.saturating_add(active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_candidate;
+
+    #[test]
+    fn display_candidate_passes_printable_chars_through() {
+        assert_eq!(display_candidate(b"ab1 ~\"\\\""), "ab1 ~\"\\\"");
+        let euro = "päss€".as_bytes();
+        assert_eq!(display_candidate(euro), "päss€");
+    }
+
+    #[test]
+    fn display_candidate_replaces_control_chars() {
+        // control characters can appear in custom charsets — never let them
+        // reach a terminal (escape sequences) or a JSON payload (newlines)
+        assert_eq!(display_candidate(b"a\tb\x1b[2Jc\nd"), "a?b?[2Jc?d");
+        assert_eq!(display_candidate(&[0x00, 0x7f, b'x']), "??x");
+    }
+
+    #[test]
+    fn display_candidate_is_lossy_for_invalid_utf8() {
+        assert_eq!(display_candidate(&[b'a', 0xff, b'b']), "a\u{fffd}b");
+    }
 }

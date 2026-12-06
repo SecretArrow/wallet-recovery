@@ -49,6 +49,7 @@
     <string name="stat_elapsed">Elapsed</string>
     <string name="stat_eta">ETA</string>
     <string name="stat_next_index">Next index</string>
+    <string name="stat_trying_now">Trying now</string>
 
     <string name="result_found_title">Password Found</string>
     <string name="action_copy">Copy</string>

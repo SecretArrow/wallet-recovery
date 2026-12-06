@@ -6,9 +6,10 @@
 //!   panic across the FFI boundary (`catch_unwind` everywhere).
 //! - No JVM callbacks: the Kotlin side polls `engineStatus()`; worker threads
 //!   are pure Rust and never need to attach to the JVM.
-//! - Strings returned to Java go through `NewStringUTF` (modified UTF-8), so
-//!   every non-ASCII character is escaped as `\uXXXX` in the JSON payload —
-//!   JSON remains valid and `org.json` decodes it back to the real string.
+//! - Strings returned to Java go through jni-rs `new_string`, which encodes
+//!   to Java's modified UTF-8 (CESU-8) before calling `NewStringUTF` — raw
+//!   UTF-8 in the JSON payload therefore round-trips losslessly, including
+//!   the candidates currently being tried and non-ASCII passwords.
 
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
@@ -33,26 +34,6 @@ fn ok_json() -> String {
 
 fn err_json(e: &str) -> String {
     serde_json::json!({ "ok": false, "error": e }).to_string()
-}
-
-/// Escape non-ASCII characters as `\uXXXX` (with surrogate pairs) so the
-/// payload is safe for `NewStringUTF`.
-fn escape_non_ascii(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        let cp = c as u32;
-        if cp < 0x80 {
-            out.push(c);
-        } else if cp <= 0xFFFF {
-            out.push_str(&format!("\\u{cp:04x}"));
-        } else {
-            let c2 = cp - 0x1_0000;
-            let hi = 0xD800 + (c2 >> 10);
-            let lo = 0xDC00 + (c2 & 0x3FF);
-            out.push_str(&format!("\\u{hi:04x}\\u{lo:04x}"));
-        }
-    }
-    out
 }
 
 fn to_jstring(env: &mut JNIEnv, s: &str) -> jstring {
@@ -170,8 +151,9 @@ fn status_json(engine: &Engine) -> String {
         "nextIndex": st.next_index.to_string(),
         "progress": st.progress,
         "etaMs": st.eta_ms,
-        "foundPassword": st.found_password.as_deref().map(escape_non_ascii),
-        "lastError": st.last_error.as_deref().map(escape_non_ascii),
+        "foundPassword": st.found_password,
+        "lastError": st.last_error,
+        "currentCandidates": st.current_candidates,
         "charsetSize": space.charset().len(),
         "minLen": space.min_len(),
         "maxLen": space.max_len(),
@@ -179,7 +161,7 @@ fn status_json(engine: &Engine) -> String {
         "rounds": target.rounds,
         "salt": hex::encode(target.salt),
         "fingerprint": target.fingerprint_hex(),
-        "stateFile": cfg.state_file.as_ref().map(|p| escape_non_ascii(&p.display().to_string())),
+        "stateFile": cfg.state_file.as_ref().map(|p| p.display().to_string()),
     })
     .to_string()
 }
@@ -195,6 +177,7 @@ fn status_json_no_engine() -> String {
         "etaMs": null,
         "foundPassword": null,
         "lastError": "engine not created",
+        "currentCandidates": [],
         "charsetSize": 0,
         "minLen": 0,
         "maxLen": 0,
@@ -446,6 +429,10 @@ mod tests {
         assert_eq!(j["salt"], hex::encode([9u8; 8]));
         assert!(j["etaMs"].is_null());
         assert!(j["foundPassword"].is_null());
+        // one display slot per worker, all empty while idle
+        let slots = j["currentCandidates"].as_array().unwrap();
+        assert_eq!(slots.len(), engine.workers());
+        assert!(slots.iter().all(|v| v.as_str() == Some("")));
     }
 
     #[test]
@@ -453,17 +440,39 @@ mod tests {
         let j: serde_json::Value = serde_json::from_str(&status_json_no_engine()).unwrap();
         assert_eq!(j["state"], "idle");
         assert_eq!(j["lastError"], "engine not created");
+        assert_eq!(j["currentCandidates"], serde_json::json!([]));
     }
 
     #[test]
-    fn escaping() {
-        assert_eq!(escape_non_ascii("abc"), "abc");
-        assert_eq!(escape_non_ascii("aé"), "a\\u00e9");
-        assert_eq!(escape_non_ascii("€"), "\\u20ac");
-        assert_eq!(escape_non_ascii("\u{1F600}"), "\\ud83d\\ude00");
-        // round-trips through JSON decoding
-        let json = format!(r#""{}""#, escape_non_ascii("päss€\u{1F600}"));
-        let back: String = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, "päss€\u{1F600}");
+    fn status_json_reports_current_candidates() {
+        let t = fixture_target();
+        let space = SearchSpace::new(Charset::custom("wp").unwrap(), 1, 3).unwrap();
+        let cfg = EngineConfig {
+            workers: 2,
+            ..EngineConfig::new(t, space)
+        };
+        let engine = Engine::new(cfg).unwrap();
+        engine.start().unwrap();
+        // wait for a terminal state (password "pw" is in the space)
+        assert!(engine.wait_timeout(std::time::Duration::from_secs(30)));
+        let j: serde_json::Value = serde_json::from_str(&status_json(&engine)).unwrap();
+        assert_eq!(j["state"], "found");
+        let arr = j["currentCandidates"].as_array().unwrap();
+        assert_eq!(arr.len(), 2, "one entry per worker");
+        assert!(arr.contains(&serde_json::json!("pw")));
+    }
+
+    #[test]
+    fn non_ascii_round_trips_through_the_json_payload() {
+        // jni-rs `new_string` encodes to CESU-8, so the payload must carry raw
+        // UTF-8 (serde_json emits it verbatim) — pre-escaping would surface
+        // literal "\u00e4" sequences in the app UI.
+        let raw = "päss€\u{1F600}";
+        let json = serde_json::json!({ "foundPassword": raw }).to_string();
+        let back: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(back["foundPassword"].as_str().unwrap(), raw);
+        // and the payload itself contains the real characters, not escapes
+        assert!(json.contains('ä'));
+        assert!(json.contains('€'));
     }
 }

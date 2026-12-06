@@ -65,7 +65,10 @@ Tests and checks (all wired into CI, see [`ci.yml`](../.github/workflows/ci.yml)
    include a space) and the length range (1–12).
 3. Tap **Start**. The foreground-service notification shows live speed, progress and ETA,
    with Pause / Resume / Stop action buttons.
-4. On success the app posts a high-priority **"Password Found"** notification and writes the
+4. The Status card includes a **"Trying now"** row with a live sample of the passwords being
+   tested (up to three quoted candidates, `(+N)` for the remaining workers) — matching the
+   desktop CLI's `trying=` output.
+5. On success the app posts a high-priority **"Password Found"** notification and writes the
    password to `password.txt` under
    `Android/data/io.github.secretarrow.walletrecovery/files/Documents/`.
 

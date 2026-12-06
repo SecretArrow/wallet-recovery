@@ -108,6 +108,7 @@ data class EngineStatus(
     val etaMs: Long?,
     val foundPassword: String?,
     val lastError: String?,
+    val currentCandidates: List<String>,
     val charsetSize: Int,
     val minLen: Int,
     val maxLen: Int,
@@ -144,6 +145,7 @@ data class EngineStatus(
                 etaMs = o.optLongOrNull("etaMs"),
                 foundPassword = o.optStringOrNull("foundPassword"),
                 lastError = o.optStringOrNull("lastError"),
+                currentCandidates = o.optCurrentCandidates(),
                 charsetSize = o.optInt("charsetSize", 0),
                 minLen = o.optInt("minLen", 0),
                 maxLen = o.optInt("maxLen", 0),
@@ -168,6 +170,7 @@ data class EngineStatus(
             etaMs = null,
             foundPassword = null,
             lastError = error,
+            currentCandidates = emptyList(),
             charsetSize = 0,
             minLen = 0,
             maxLen = 0,
@@ -183,5 +186,11 @@ data class EngineStatus(
 
         private fun JSONObject.optStringOrNull(key: String): String? =
             if (isNull(key)) null else optString(key)
+
+        /** `currentCandidates` is absent in older payloads; missing means empty. */
+        private fun JSONObject.optCurrentCandidates(): List<String> {
+            val arr = optJSONArray("currentCandidates") ?: return emptyList()
+            return List(arr.length()) { index -> arr.optString(index, "") }
+        }
     }
 }

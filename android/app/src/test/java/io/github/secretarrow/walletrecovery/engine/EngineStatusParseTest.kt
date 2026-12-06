@@ -19,7 +19,8 @@ class EngineStatusParseTest {
         val json = """
             {"state":"running","tried":123,"ratePerSec":45000.5,"elapsedMs":8000,
             "nextIndex":"18446744073709551616","progress":0.0001,"etaMs":123456,
-            "foundPassword":null,"lastError":null,"charsetSize":95,"minLen":1,"maxLen":12,
+            "foundPassword":null,"lastError":null,"currentCandidates":["ab3","cd4!","","ef5"],
+            "charsetSize":95,"minLen":1,"maxLen":12,
             "workers":8,"rounds":25000,"salt":"0011223344556677",
             "fingerprint":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             "stateFile":"/data/user/0/io.github.secretarrow.walletrecovery/files/engine-state.json"}
@@ -39,6 +40,8 @@ class EngineStatusParseTest {
         assertEquals(123456L, status.etaMs)
         assertNull(status.foundPassword)
         assertNull(status.lastError)
+        // one entry per worker slot, empty slots preserved as empty strings
+        assertEquals(listOf("ab3", "cd4!", "", "ef5"), status.currentCandidates)
         assertEquals(95, status.charsetSize)
         assertEquals(1, status.minLen)
         assertEquals(12, status.maxLen)
@@ -60,7 +63,7 @@ class EngineStatusParseTest {
         val json = """
             {"state":"found","tried":42,"ratePerSec":0.0,"elapsedMs":1000,
             "nextIndex":"7","progress":1.0,"etaMs":null,"foundPassword":"s3cr3t",
-            "lastError":null,"charsetSize":5,"minLen":6,"maxLen":6,"workers":2,
+            "lastError":null,"currentCandidates":["s3cr3t","s3cr3t"],"charsetSize":5,"minLen":6,"maxLen":6,"workers":2,
             "rounds":25000,"salt":"aabb","fingerprint":"ccdd","stateFile":"/tmp/s.json"}
         """.trimIndent()
 
@@ -69,8 +72,42 @@ class EngineStatusParseTest {
         assertNotNull(status)
         assertEquals("found", status!!.state)
         assertEquals("s3cr3t", status.foundPassword)
+        assertEquals(listOf("s3cr3t", "s3cr3t"), status.currentCandidates)
         assertNull(status.etaMs)
         assertNull(status.lastError)
+    }
+
+    @Test
+    fun parsesNonAsciiPasswordWithoutDoubleEscaping() {
+        // jni-rs encodes CESU-8, so the payload carries real UTF-8 characters
+        val json = """
+            {"state":"found","tried":1,"ratePerSec":0.0,"elapsedMs":10,
+            "nextIndex":"1","progress":1.0,"etaMs":null,"foundPassword":"päss€",
+            "lastError":null,"currentCandidates":["päss€"],"charsetSize":5,"minLen":4,"maxLen":4,
+            "workers":1,"rounds":25000,"salt":"aabb","fingerprint":"ccdd","stateFile":""}
+        """.trimIndent()
+
+        val status = EngineStatus.fromJson(json)
+
+        assertNotNull(status)
+        assertEquals("päss€", status!!.foundPassword)
+        assertEquals(listOf("päss€"), status.currentCandidates)
+    }
+
+    @Test
+    fun missingCurrentCandidatesFallsBackToEmptyList() {
+        // older native payloads without the field must still parse
+        val json = """
+            {"state":"running","tried":1,"ratePerSec":1.0,"elapsedMs":10,
+            "nextIndex":"1","progress":0.0,"etaMs":null,"foundPassword":null,
+            "lastError":null,"charsetSize":5,"minLen":1,"maxLen":2,
+            "workers":1,"rounds":25000,"salt":"","fingerprint":"","stateFile":""}
+        """.trimIndent()
+
+        val status = EngineStatus.fromJson(json)
+
+        assertNotNull(status)
+        assertEquals(emptyList<String>(), status!!.currentCandidates)
     }
 
     @Test

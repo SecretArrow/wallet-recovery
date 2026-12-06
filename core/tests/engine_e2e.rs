@@ -231,3 +231,73 @@ fn status_polling_while_running_is_stable() {
     engine.stop().unwrap();
     assert_eq!(engine.status().state, EngineState::Stopped);
 }
+
+#[test]
+fn current_candidates_are_reported_while_running() {
+    let target = target_for_password("impossible-password-not-in-charset", 1);
+    let sp = huge_space(); // must still be running while polling
+    let cfg = EngineConfig {
+        workers: 2,
+        batch_size: 16,
+        ..EngineConfig::new(target, sp)
+    };
+    let engine = Engine::new(cfg).unwrap();
+    engine.start().unwrap();
+
+    // one slot per worker, at least one non-empty very quickly
+    let mut sampled = engine.status();
+    for _ in 0..200 {
+        sampled = engine.status();
+        if sampled.current_candidates.iter().any(|c| !c.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        sampled.current_candidates.len(),
+        2,
+        "one display slot per worker"
+    );
+    assert!(
+        sampled.current_candidates.iter().any(|c| !c.is_empty()),
+        "workers must publish the candidate being tried: {:?}",
+        sampled.current_candidates
+    );
+    // every published candidate must be inside the configured search space
+    for c in sampled.current_candidates.iter().filter(|c| !c.is_empty()) {
+        assert!((1..=12).contains(&c.len()), "unexpected candidate {c:?}");
+        assert!(
+            c.chars().all(|ch| ch.is_ascii_graphic() || ch == ' '),
+            "full-charset candidates must be printable: {c:?}"
+        );
+    }
+
+    // paused engines keep showing the last candidate
+    engine.pause().unwrap();
+    let paused = engine.status();
+    assert_eq!(paused.state, EngineState::Paused);
+    assert_eq!(paused.current_candidates.len(), 2);
+    engine.stop().unwrap();
+}
+
+#[test]
+fn current_candidates_end_on_the_found_password() {
+    let target = target_for_password("ab1", 3);
+    let sp = space("ab1", 1, 3);
+    let cfg = EngineConfig {
+        workers: 2,
+        batch_size: 4,
+        ..EngineConfig::new(target, sp)
+    };
+    let engine = Engine::new(cfg).unwrap();
+    engine.start().unwrap();
+    assert!(engine.wait_timeout(Duration::from_secs(30)));
+    let st = engine.status();
+    assert_eq!(st.state, EngineState::Found);
+    // the discovering worker publishes the winning candidate before stopping
+    assert!(
+        st.current_candidates.iter().any(|c| c == "ab1"),
+        "expected the found password among current candidates: {:?}",
+        st.current_candidates
+    );
+}

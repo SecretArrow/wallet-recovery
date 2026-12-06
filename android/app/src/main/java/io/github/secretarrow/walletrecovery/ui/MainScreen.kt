@@ -366,8 +366,38 @@ private fun StatusSection(status: EngineStatus?) {
                 modifier = Modifier.fillMaxWidth(),
                 mono = true
             )
+            val trying = formatTryingNow(status?.currentCandidates.orEmpty())
+            if (trying.isNotEmpty()) {
+                StatCell(
+                    label = stringResource(R.string.stat_trying_now),
+                    value = trying,
+                    modifier = Modifier.fillMaxWidth(),
+                    mono = true
+                )
+            }
         }
     }
+}
+
+/**
+ * Compact rendering of the candidates currently being tried, mirroring the
+ * CLI: `"ab3" "cd4!" (+4)` — at most 3 entries, each capped at 20 characters
+ * (ellipsis-marked), with a `(+N)` marker for the remaining workers. Empty
+ * string when no worker has published a candidate yet.
+ */
+private fun formatTryingNow(candidates: List<String>): String {
+    val active = candidates.filter { it.isNotEmpty() }
+    if (active.isEmpty()) return ""
+    val shown = active.take(TRYING_SHOWN).joinToString(" ") { candidate ->
+        val visible = if (candidate.length > TRYING_CHAR_CAP) {
+            candidate.take(TRYING_CHAR_CAP) + "…"
+        } else {
+            candidate
+        }
+        "\"$visible\""
+    }
+    val hidden = active.size - minOf(TRYING_SHOWN, active.size)
+    return if (hidden > 0) "$shown (+$hidden)" else shown
 }
 
 @Composable
@@ -443,6 +473,9 @@ private fun requestNotificationPermissionIfNeeded(context: Context, launch: (Str
         if (!granted) launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
+
+private const val TRYING_SHOWN = 3
+private const val TRYING_CHAR_CAP = 20
 
 private fun sharePasswordFile(context: Context, path: String) {
     val file = File(path)
