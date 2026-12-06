@@ -133,6 +133,7 @@ jobs:
       - name: Create and push tag (no-op if it already exists)
         env:
           VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           git fetch --tags
@@ -143,5 +144,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v${VERSION}" -m "Release v${VERSION}"
-          git push origin "v${VERSION}"
+          # Tags pushed with the built-in GITHUB_TOKEN do NOT trigger other
+          # workflows (GitHub anti-recursion rule). Push with the PAT so that
+          # release.yml actually fires; fall back to GITHUB_TOKEN if unset.
+          if [ -n "${RELEASE_TOKEN:-}" ]; then
+            git push "https://x-access-token:${RELEASE_TOKEN}@github.com/SecretArrow/wallet-recovery.git" "v${VERSION}"
+          else
+            git push origin "v${VERSION}"
+          fi
           echo "Tagged and pushed v${VERSION}; release.yml will take over."
