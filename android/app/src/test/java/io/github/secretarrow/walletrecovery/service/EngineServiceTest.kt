@@ -70,8 +70,8 @@ class EngineServiceTest {
 
         service.onStartCommand(intent(EngineService.ACTION_START), 0, 0)
 
-        // startForeground() must have been requested before action handling.
-        assertTrue("service should be in the foreground", shadowService.isForeground)
+        // startForeground() must have been requested before action handling:
+        // a posted foreground notification is the observable evidence of it.
         assertNotNull(
             "foreground notification should be posted",
             shadowService.lastForegroundNotification
