@@ -1,0 +1,61 @@
+# Android E2E (device) — MANUAL / ON-DEMAND workflow.
+#
+# Runs the Android instrumented (connected) tests on an API 30 x86_64 emulator
+# with hardware acceleration. Not wired into CI: emulator boot is slow and
+# occasionally flaky, so this is triggered by hand from the Actions tab
+# ("Run workflow") when an on-device check is needed (e.g. before a release).
+#
+# The ubuntu-latest runner exposes /dev/kvm (nested virtualization) and
+# reactivecircus/android-emulator-runner uses it automatically, which keeps
+# boot + test time low. Licenses are accepted up front so sdkmanager can
+# provision the system image without interactive prompts.
+name: Android E2E (device)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Instrumented tests on emulator (manual / on-demand)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e-android-x86_64
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build native library (wr-jni, x86_64 only)
+        run: cargo ndk -t x86_64 -o android/app/src/main/jniLibs build --release -p wr-jni
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses (enables KVM-backed emulator)
+        run: echo 'y' | sudo -E sdkmanager --licenses
+
+      - name: Run instrumented tests on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          channel: stable
+          emulator-options: "-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot"
+          script: cd android && chmod +x gradlew && ./gradlew --no-daemon :app:connectedDebugAndroidTest

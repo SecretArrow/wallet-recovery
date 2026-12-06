@@ -1,0 +1,147 @@
+# CI — fast, cheap, aggressively cached.
+#
+#   rust          (ubuntu):  fmt + clippy -D warnings + tests + release build + CLI e2e
+#   rust-windows  (windows): tests + release build
+#   rust-macos    (macos):   tests + release build
+#   android       (ubuntu):  JNI libs (arm64-v8a + x86_64) + unit tests + lint + debug APK
+#   autorelease             : on green pushes to main, tag v<VERSION> once
+#                            (the tag push triggers release.yml)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs on the same ref (cheap CI).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (ubuntu) - fmt, clippy, test, e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: tests
+        run: cargo test --workspace
+
+      - name: Release build (wr-cli)
+        run: cargo build --release -p wr-cli
+
+      - name: CLI end-to-end test
+        env:
+          WR_BIN: target/release/wallet-recovery
+        run: bash scripts/e2e_cli.sh
+
+  rust-windows:
+    name: Rust (windows) - test, build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: tests
+        run: cargo test --workspace
+      - name: Release build (wr-cli)
+        run: cargo build --release -p wr-cli
+
+  rust-macos:
+    name: Rust (macos) - test, build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: tests
+        run: cargo test --workspace
+      - name: Release build (wr-cli)
+        run: cargo build --release -p wr-cli
+
+  android:
+    name: Android - unit, lint, debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build native libraries (wr-jni)
+        run: cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p wr-jni
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests, lint, debug APK
+        run: cd android && chmod +x gradlew && ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+  # All checks green on a push to main -> create and push the annotated tag
+  # v<VERSION> once. The tag push triggers release.yml. No-ops when the tag
+  # already exists (e.g. after a re-run or a hotfix rebuild of the same version).
+  autorelease:
+    name: Auto-release tag
+    needs: [rust, rust-windows, rust-macos, android]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read VERSION
+        id: ver
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Create and push tag (no-op if it already exists)
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --tags
+          if git rev-parse "v${VERSION}" >/dev/null 2>&1; then
+            echo "Tag v${VERSION} already exists - nothing to do."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v${VERSION}" -m "Release v${VERSION}"
+          git push origin "v${VERSION}"
+          echo "Tagged and pushed v${VERSION}; release.yml will take over."

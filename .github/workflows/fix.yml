@@ -1,0 +1,68 @@
+# Auto Fix — runs after a failed CI run on main (same repository only).
+#
+# Applies rustfmt + `cargo clippy --fix` to the exact commit that failed
+# (`workflow_run.head_sha`) and pushes a single commit marked `[skip ci]`
+# so the pushed fix does not trigger another CI / fix loop.
+#
+# Deliberately simple and safe: formatting + clippy fixes only, one commit.
+# If the failure was not fixable automatically (compile error, test failure),
+# the tree stays clean and the job exits successfully with nothing to push.
+name: Auto Fix
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+# Never run two fix attempts for the same commit concurrently.
+concurrency:
+  group: fix-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  auto-fix:
+    name: rustfmt + clippy --fix
+    # Only for failed CI runs whose head commit lives in this repository
+    # (never for forks — they could not push back anyway).
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Apply rustfmt
+        run: cargo fmt --all
+
+      - name: Apply clippy fixes
+        run: cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged || true
+
+      - name: Re-apply rustfmt (clippy fixes can leave unformatted code)
+        run: cargo fmt --all
+
+      - name: Check clippy status (informational)
+        run: cargo clippy --workspace --all-targets -- -D warnings || true
+
+      - name: Commit and push fixes (if anything changed)
+        env:
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing to fix; working tree is clean."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "ci: auto-fix rustfmt/clippy [skip ci]"
+          git push origin "HEAD:${HEAD_BRANCH}"
+          echo "Pushed auto-fix commit to ${HEAD_BRANCH}."

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Key head (ring) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M40,54 m-11,0 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0 M40,54 m-5,0 a5,5 0 1,1 10,0 a5,5 0 1,1 -10,0" />
+    <!-- Key shaft -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M49,52 h28 v5 h-28 z" />
+    <!-- Key teeth -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M64,57 h5 v9 h-5 z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M72,57 h5 v6 h-5 z" />
+</vector>

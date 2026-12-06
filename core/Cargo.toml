@@ -1,0 +1,21 @@
+[package]
+name = "wr-core"
+description = "Wallet Recovery core engine: Bitcoin Core wallet.dat parsing, KDF, brute-force search space, state machine and checkpointing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+sha2 = { workspace = true, features = ["compress"] }
+aes.workspace = true
+cipher.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+tempfile.workspace = true

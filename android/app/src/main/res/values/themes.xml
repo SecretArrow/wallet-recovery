@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws the whole UI; this framework theme only needs to be
+         compatible with ComponentActivity (no AppCompat dependency). -->
+    <style name="Theme.WalletRecovery" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>

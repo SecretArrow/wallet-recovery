@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Android
+*.apk
+*.aab
+local.properties
+.idea/
+*.iml
+.kotlin/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Secrets & runtime artifacts (NEVER commit)
+password.txt
+*.wrstate.json
+wr-state/
+*.keystore
+*.jks
+!key-sign-apk.zip
+
+# OS
+.DS_Store
+Thumbs.db

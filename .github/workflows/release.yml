@@ -1,0 +1,270 @@
+# Release — normally triggered by the `autorelease` tag push from CI
+# (ci.yml), or manually via workflow_dispatch.
+#
+# Desktop matrix (Linux / Windows / macOS aarch64 / macOS x86_64) and the
+# signed Android APK build in parallel; all artifacts are then merged and
+# published as a GitHub Release with SHA256SUMS.txt.
+#
+# workflow_dispatch builds from the default branch: the `version` input must
+# match an already-existing tag (the github-release job verifies this and
+# fails with a clear message otherwise).
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (existing tag, with or without the leading "v"). Empty = use the VERSION file.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # NOTE: archive names are computed inside the steps — matrix `include`
+        # values cannot reference the `env` context (VERSION_NO is resolved at
+        # runtime from the tag / input / VERSION file).
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos-aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            platform: macos-x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            V="${GITHUB_REF_NAME#v}"        # tag push: v0.1.0 -> 0.1.0
+          elif [ -n "$DISPATCH_VERSION" ]; then
+            V="${DISPATCH_VERSION#v}"
+          else
+            V="$(tr -d '[:space:]' < VERSION)"
+          fi
+          [ -n "$V" ] || { echo "::error::could not resolve release version"; exit 1; }
+          echo "VERSION_NO=$V" >> "$GITHUB_ENV"
+          echo "Release version: ${V}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build wr-cli
+        run: cargo build --release -p wr-cli --target ${{ matrix.target }}
+
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="wallet-recovery-v${VERSION_NO}-${{ matrix.platform }}.tar.gz"
+          rm -rf stage dist
+          mkdir -p stage dist
+          cp "target/${{ matrix.target }}/release/wallet-recovery" stage/wallet-recovery
+          cp desktop/README.md stage/README.md
+          tar -czf "dist/${ARCHIVE}" -C stage wallet-recovery README.md
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          else
+            (cd dist && shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          fi
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
+          ls -la dist
+
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = "wallet-recovery-v${env:VERSION_NO}-${{ matrix.platform }}.zip"
+          Remove-Item -Recurse -Force stage, dist -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path stage, dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/wallet-recovery.exe" "stage/wallet-recovery.exe"
+          Copy-Item "desktop/README.md" "stage/README.md"
+          Compress-Archive -Path "stage/wallet-recovery.exe", "stage/README.md" -DestinationPath "dist/${archive}" -Force
+          $hash = (Get-FileHash "dist/${archive}" -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText("$PWD/dist/${archive}.sha256", "$hash  ${archive}`n")
+          Add-Content -Path $env:GITHUB_ENV -Value "ARCHIVE=${archive}"
+          Get-ChildItem dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist/*
+
+  android:
+    name: Android (signed release APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            V="${GITHUB_REF_NAME#v}"        # tag push: v0.1.0 -> 0.1.0
+          elif [ -n "$DISPATCH_VERSION" ]; then
+            V="${DISPATCH_VERSION#v}"
+          else
+            V="$(tr -d '[:space:]' < VERSION)"
+          fi
+          [ -n "$V" ] || { echo "::error::could not resolve release version"; exit 1; }
+          echo "VERSION_NO=$V" >> "$GITHUB_ENV"
+          echo "Release version: ${V}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-release
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build native libraries (wr-jni)
+        run: cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p wr-jni
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unpack release keystore
+        env:
+          KEYSTORE_ZIP_PASSWORD: ${{ secrets.KEYSTORE_ZIP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          unzip -P "$KEYSTORE_ZIP_PASSWORD" key-sign-apk.zip -d /tmp/keystore
+          test -f /tmp/keystore/wallet-recovery.keystore
+          echo "Keystore unpacked."
+
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_FILE: /tmp/keystore/wallet-recovery.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: cd android && chmod +x gradlew && ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Stage and hash APK
+        run: |
+          set -euo pipefail
+          test -f android/app/build/outputs/apk/release/app-release.apk
+          mkdir -p dist
+          APK="wallet-recovery-v${VERSION_NO}-android.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/${APK}"
+          (cd dist && sha256sum "${APK}" > "${APK}.sha256")
+          ls -la dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/*
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            V="${GITHUB_REF_NAME#v}"        # tag push: v0.1.0 -> 0.1.0
+          elif [ -n "$DISPATCH_VERSION" ]; then
+            V="${DISPATCH_VERSION#v}"
+          else
+            V="$(tr -d '[:space:]' < VERSION)"
+          fi
+          [ -n "$V" ] || { echo "::error::could not resolve release version"; exit 1; }
+          echo "VERSION_NO=$V" >> "$GITHUB_ENV"
+          echo "Release version: ${V}"
+
+      - name: Verify release tag exists
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          if ! git rev-parse "v${VERSION_NO}" >/dev/null 2>&1; then
+            echo "::error::dispatch release requires an existing tag or run autorelease from CI (tag v${VERSION_NO} not found)"
+            exit 1
+          fi
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -la
+          mapfile -t FILES < <(ls -1 | grep -v -e '\.sha256$' -e '^SHA256SUMS\.txt$' | sort)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::no release artifacts found in dist/"
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt ./SHA256SUMS.txt
+          echo "--- SHA256SUMS.txt ---"
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NO }}
+          name: Release ${{ env.VERSION_NO }}
+          files: dist/**
+          generate_release_notes: true
+          draft: false
+          prerelease: false

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wallet Recovery</string>
+    <string name="header_subtitle">Offline Bitcoin Core wallet passphrase recovery</string>
+
+    <string name="section_wallet">Wallet</string>
+    <string name="select_wallet">Select wallet.dat</string>
+    <string name="wallet_loading">Reading wallet…</string>
+    <string name="label_salt">Salt</string>
+    <string name="label_rounds">Rounds</string>
+    <string name="label_crypted_key">Crypted key</string>
+    <string name="label_fingerprint">Fingerprint</string>
+
+    <string name="section_configuration">Search configuration</string>
+    <string name="charset_preset_label">Character set</string>
+    <string name="preset_full">Full ASCII</string>
+    <string name="preset_lower">Lowercase</string>
+    <string name="preset_upper">Uppercase</string>
+    <string name="preset_digits">Digits</string>
+    <string name="preset_alnum">Alphanumeric</string>
+    <string name="preset_symbols">Symbols</string>
+    <string name="preset_custom">Custom</string>
+    <string name="custom_charset_label">Custom characters</string>
+    <string name="custom_charset_hint">Characters to try — spaces are allowed</string>
+    <string name="min_length_label">Min length</string>
+    <string name="max_length_label">Max length</string>
+    <string name="workers_label">Workers</string>
+    <string name="workers_hint">Auto</string>
+    <string name="search_space_format">Search space: %1$s</string>
+
+    <string name="section_control">Recovery</string>
+    <string name="action_start">Start</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_stop">Stop</string>
+    <string name="increment">+</string>
+    <string name="decrement">−</string>
+
+    <string name="section_status">Status</string>
+    <string name="state_not_started">Not started</string>
+    <string name="state_idle">Idle</string>
+    <string name="state_running">Running</string>
+    <string name="state_paused">Paused</string>
+    <string name="state_found">Found</string>
+    <string name="state_exhausted">Exhausted</string>
+    <string name="state_stopped">Stopped</string>
+    <string name="stat_tried">Tried</string>
+    <string name="stat_rate">Rate</string>
+    <string name="stat_elapsed">Elapsed</string>
+    <string name="stat_eta">ETA</string>
+    <string name="stat_next_index">Next index</string>
+
+    <string name="result_found_title">Password Found</string>
+    <string name="action_copy">Copy</string>
+    <string name="copied_label">Copied ✓</string>
+    <string name="password_file_format">Saved to %1$s</string>
+    <string name="share_password_file">Share password.txt</string>
+
+    <string name="error_no_wallet">Select a wallet.dat file first.</string>
+    <string name="error_length_range">Minimum length must not exceed maximum length.</string>
+    <string name="error_custom_charset">Enter at least one character for the custom set.</string>
+    <string name="error_wallet_read">Could not read the selected file.</string>
+    <string name="error_wallet_parse">This file is not an encrypted Bitcoin Core wallet, or it uses an unsupported format.</string>
+
+    <string name="channel_progress_name">Recovery progress</string>
+    <string name="channel_progress_description">Ongoing status of the passphrase search</string>
+    <string name="channel_result_name">Recovery results</string>
+    <string name="channel_result_description">Found password or exhausted search</string>
+
+    <string name="notif_progress_title">Wallet Recovery</string>
+    <string name="notif_running_state">Recovering</string>
+    <string name="notif_paused_state">Paused</string>
+    <string name="notif_progress_content">%1$s • %2$s • %3$s</string>
+    <string name="notif_found_title">Password found</string>
+    <string name="notif_found_text">Password found — tap to open</string>
+    <string name="notif_exhausted_title">Search exhausted</string>
+    <string name="notif_exhausted_text">Every candidate password was tried without a match.</string>
+</resources>

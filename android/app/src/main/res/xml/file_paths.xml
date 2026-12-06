@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Primary location: getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS). -->
+    <external-files-path
+        name="external_files_documents"
+        path="Documents/" />
+    <!-- Fallback location: filesDir (when external storage is unavailable). -->
+    <files-path
+        name="documents"
+        path="Documents/" />
+    <files-path
+        name="internal_files"
+        path="." />
+    <!-- Broad external storage fallback. -->
+    <external-path
+        name="external_storage"
+        path="." />
+</paths>

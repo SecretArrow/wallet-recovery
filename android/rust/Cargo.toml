@@ -1,0 +1,18 @@
+[package]
+name = "wr-jni"
+description = "JNI bridge for the Wallet Recovery Android app (libwr_jni.so)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "wr_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+wr-core.workspace = true
+jni.workspace = true
+serde_json.workspace = true
+hex.workspace = true
