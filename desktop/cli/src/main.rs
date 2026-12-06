@@ -94,7 +94,7 @@ struct RunArgs {
     /// Where to write the recovered password
     #[arg(long, default_value = "password.txt")]
     password_out: PathBuf,
-    /// Seconds between checkpoints
+    /// Seconds between crash-safety auto-saves while running (0 disables)
     #[arg(long, default_value_t = 5)]
     checkpoint_secs: u64,
     /// Disable desktop notifications

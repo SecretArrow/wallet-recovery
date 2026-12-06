@@ -129,10 +129,19 @@ fn build_config(json: &str) -> Result<EngineConfig, String> {
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
 
+    // Crash-protection cadence: the engine rewrites the state file every
+    // `checkpointSecs` while running, so a force-stop or native crash costs
+    // at most one interval of work. 0 disables; default 5 s.
+    let checkpoint_secs = v
+        .get("checkpointSecs")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(5)
+        .min(3600);
+
     Ok(EngineConfig {
         workers,
         batch_size: batch,
-        checkpoint_interval: Duration::from_secs(5),
+        checkpoint_interval: Duration::from_secs(checkpoint_secs),
         state_file,
         ..EngineConfig::new(target, space)
     })
@@ -386,6 +395,7 @@ mod tests {
             cfg.state_file.unwrap(),
             PathBuf::from("/data/local/tmp/state.json")
         );
+        assert_eq!(cfg.checkpoint_interval, Duration::from_secs(5));
         assert_eq!(cfg.target, t);
     }
 
@@ -414,6 +424,30 @@ mod tests {
         assert_eq!(cfg.workers, 0); // auto
         assert_eq!(cfg.space.charset().len(), 95);
         assert!(cfg.state_file.is_none());
+    }
+
+    #[test]
+    fn build_config_checkpoint_secs() {
+        let t = fixture_target();
+        let mk = |extra: &str| {
+            format!(
+                r#"{{"mkeyHex":"{}","charsetPreset":"custom","customCharset":"wp","minLen":1,"maxLen":2{}}}"#,
+                hex::encode(t.to_raw_mkey()),
+                extra
+            )
+        };
+        // default: 5 s crash-protection autosave
+        let cfg = build_config(&mk("")).unwrap();
+        assert_eq!(cfg.checkpoint_interval, Duration::from_secs(5));
+        // explicit value is honoured ...
+        let cfg = build_config(&mk(r#","checkpointSecs":30"#)).unwrap();
+        assert_eq!(cfg.checkpoint_interval, Duration::from_secs(30));
+        // ... 0 disables the autosave thread ...
+        let cfg = build_config(&mk(r#","checkpointSecs":0"#)).unwrap();
+        assert_eq!(cfg.checkpoint_interval, Duration::ZERO);
+        // ... and absurd values are clamped to one hour
+        let cfg = build_config(&mk(r#","checkpointSecs":999999"#)).unwrap();
+        assert_eq!(cfg.checkpoint_interval, Duration::from_secs(3600));
     }
 
     #[test]

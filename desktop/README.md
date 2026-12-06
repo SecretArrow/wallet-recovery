@@ -2,11 +2,11 @@
 
 `wallet-recovery` is the Linux / Windows / macOS front-end to the shared recovery engine
 (`wr-core`). It cracks Bitcoin Core `wallet.dat` master-key passwords offline, with full
-checkpointing so long runs survive reboots, SSH disconnects and Ctrl+C.
+checkpointing so long runs survive reboots, SSH disconnects, Ctrl+C and hard crashes.
 
 ```bash
 cargo build --release -p wr-cli      # binary: target/release/wallet-recovery
-./wallet-recovery --version          # wallet-recovery 0.1.0
+./wallet-recovery --version          # wallet-recovery 0.1.2
 ```
 
 ## Contents
@@ -66,7 +66,7 @@ Exactly **one** of `--wallet` / `--mkey-hex` is required.
 | `--batch-size N` | Candidates processed per internal work batch (tuning knob for throughput vs. checkpoint latency). |
 | `--state-file PATH` | Checkpoint file. Enables pause/resume/stop, crash-safe recovery and auto-resume. |
 | `--password-out PATH` | File the recovered password is written to (first line). |
-| `--checkpoint-secs N` | Save the checkpoint at least every N seconds. |
+| `--checkpoint-secs N` | Crash-safety auto-save cadence while running (default 5, `0` disables). A crash or `kill -9` costs at most one interval of work. |
 | `--no-notify` | Disable the desktop notification on success. |
 | `--reset` | Ignore any existing checkpoint for this state file and start from scratch. |
 | `--quiet` | Minimal logging: progress lines and the result only. |
@@ -128,7 +128,11 @@ Used by [`scripts/e2e_cli.sh`](../scripts/e2e_cli.sh). Never contains real funds
 |---|---|
 | `SIGUSR1` | Pause |
 | `SIGUSR2` | Resume |
-| `SIGINT` / `SIGTERM` | Safe stop: checkpoint saved, exit code `2`. Ctrl+C is always safe. |
+| `SIGINT` / `SIGTERM` / `SIGHUP` | Safe stop: checkpoint saved, exit code `2`. Ctrl+C is always safe; an SSH disconnect (`SIGHUP`) stops gracefully too. |
+
+Even a signal you cannot catch (`SIGKILL` / `kill -9`) is survivable: the engine auto-saves
+the state file every `--checkpoint-secs` while running, so rerunning the same command resumes
+from the last auto-save and you lose at most one interval of work.
 
 ### From another shell / after logging out
 
@@ -142,7 +146,7 @@ add `--reset` to start over.
 A run prints (illustrative, abridged):
 
 ```
-wallet-recovery 0.1.1
+wallet-recovery 0.1.2
 wallet: wallet.dat | charset: full | lengths 1-12 | workers: 16
 state file: wr-state.json | checkpoint every 30s
 [12:03:04] running  tried 1,204,832  speed 3,912 pw/s  len 4  eta 41d 03:11:07  trying "a#x2" "Kd0 " (+14)

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["core", "desktop/cli", "android/rust"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/SecretArrow/wallet-recovery"
@@ -22,7 +22,7 @@ rand = "0.8"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
-ctrlc = "3"
+ctrlc = { version = "3", features = ["termination"] }
 notify-rust = "4"
 jni = "0.21"
 tempfile = "3"

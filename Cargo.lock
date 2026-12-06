@@ -1483,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "wr-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1499,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "wr-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes",
  "cipher",
@@ -1514,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "wr-jni"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hex",
  "jni",

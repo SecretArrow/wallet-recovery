@@ -41,9 +41,11 @@ Bitcoin Core (BDB) `wallet.dat` files encrypt the master private key with your p
    decrypted block has the expected structure, the password is correct.
 
 `wallet-recovery` enumerates candidates (charset × lengths 1–12), verifies each through that
-pipeline across all CPU cores, and checkpoints progress continuously so any search can be
-paused, resumed or moved between runs. Because the check is bit-compatible with
-btcrecover/Bitcoin Core, a password btcrecover could find will be found here too.
+pipeline across all CPU cores, and checkpoints progress continuously (auto-saved every few
+seconds while running) so any search can be paused, resumed or moved between runs — and a
+crash, `kill -9` or force-stop loses at most one checkpoint interval. Because the check is
+bit-compatible with btcrecover/Bitcoin Core, a password btcrecover could find will be found
+here too.
 
 ## Reality check
 
@@ -151,6 +153,7 @@ nohup ./wallet-recovery run --wallet wallet.dat --charset full \
 **Controlling a run:**
 
 - **Ctrl+C is always safe**: the process saves its checkpoint and exits (code `2`). Same for `SIGTERM`.
+- **Crashes and force-kills are survivable**: while running, the engine auto-saves the state file every `--checkpoint-secs` (default 5 s, `0` disables). After a crash, `kill -9`, reboot or Android force-stop, rerun the same command and it resumes from the last auto-save — you lose at most one interval of work, never the whole run.
 - **Resume** = simply run the same command again; it auto-resumes from the checkpoint. Use `--reset` to start over.
 - **Interactive keys** while running in the foreground: `p` pause, `r` resume, `s` stop, `q` quit.
 - On Unix you can also send `SIGUSR1` (pause) / `SIGUSR2` (resume).

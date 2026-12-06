@@ -2,10 +2,12 @@
 //!
 //! Control paths (all cross-platform where possible):
 //! - keyboard: `p` pause, `r` resume, `s`/`q` stop (TTY only)
-//! - Unix signals: SIGUSR1 pause, SIGUSR2 resume, SIGINT/SIGTERM safe stop
-//!   (second SIGINT exits immediately)
+//! - Unix signals: SIGUSR1 pause, SIGUSR2 resume, SIGINT/SIGTERM/SIGHUP safe
+//!   stop (second interrupt exits immediately)
 //! - control files: `wallet-recovery ctl pause|resume|stop --state-file ...`
-//! - checkpointing: state file written every `--checkpoint-secs`
+//! - crash safety: the ENGINE auto-saves the state file every
+//!   `--checkpoint-secs` while running (kill -9 / crash / force-stop costs
+//!   at most one interval); this loop only renders progress and warnings
 
 use crate::ui;
 use anyhow::{bail, Context, Result};
@@ -148,7 +150,9 @@ pub fn run(
     let cfg = EngineConfig {
         workers,
         batch_size,
-        checkpoint_interval: Duration::from_secs(checkpoint_secs.max(1)),
+        // 0 = disable the engine's autosave thread (explicit control paths
+        // still checkpoint); the slow-log cadence clamps to >= 1s below.
+        checkpoint_interval: Duration::from_secs(checkpoint_secs),
         state_file: Some(state_file.to_path_buf()),
         ..EngineConfig::new(target.clone(), space.clone())
     };
@@ -184,6 +188,11 @@ pub fn run(
         state_file.display(),
         password_out.display()
     ));
+    if checkpoint_secs > 0 {
+        ui::info(&format!(
+            "autosave: every {checkpoint_secs}s — a crash or kill -9 loses at most one interval; rerun this command to resume"
+        ));
+    }
 
     // ---- restored state short-circuits ------------------------------------
     let initial = engine.status();
@@ -213,6 +222,8 @@ pub fn run(
     // ---- control plane ----------------------------------------------------
     let control = Arc::new(Control::new());
     install_signal_handlers(Arc::clone(&control))?;
+    #[cfg(unix)]
+    spawn_usr_signal_thread(Arc::clone(&control));
     spawn_control_watcher(Arc::clone(&control), state_file.to_path_buf());
     let interactive = !quiet && ui::stdout_is_tty() && std::io::stdin().is_terminal();
     if interactive {
@@ -226,9 +237,11 @@ pub fn run(
         ui::info("search started");
     }
 
-    let checkpoint_interval = Duration::from_secs(checkpoint_secs.max(1));
-    let mut last_checkpoint = Instant::now();
+    // The engine owns checkpointing (autosave thread); this loop only uses
+    // the interval as the non-TTY slow-log cadence.
+    let slow_log_interval = Duration::from_secs(checkpoint_secs.max(1));
     let mut last_slow_log = Instant::now();
+    let mut reported_error: Option<String> = None;
 
     loop {
         std::thread::sleep(Duration::from_millis(120));
@@ -239,7 +252,6 @@ pub fn run(
             let _ = engine.save_state();
             std::process::exit(130);
         }
-
         // apply pending control commands
         let cmds = control.take();
         if cmds & CTL_STOP != 0 {
@@ -267,19 +279,20 @@ pub fn run(
             break;
         }
 
-        // periodic checkpoint
-        if last_checkpoint.elapsed() >= checkpoint_interval {
-            engine
-                .save_state()
-                .map_err(|e| anyhow::anyhow!("checkpoint failed: {e}"))?;
-            last_checkpoint = Instant::now();
-        }
-
         // progress output
         let status = engine.status();
+
+        // surface engine-side errors (e.g. a failing autosave) as warnings
+        if status.last_error.as_deref() != reported_error.as_deref() {
+            if let Some(err) = &status.last_error {
+                ui::warn(&format!("engine: {err}"));
+            }
+            reported_error = status.last_error.clone();
+        }
+
         if interactive {
             ui::render_progress(&status, &space);
-        } else if !quiet && last_slow_log.elapsed() >= checkpoint_interval {
+        } else if !quiet && last_slow_log.elapsed() >= slow_log_interval {
             ui::info(&ui::progress_line(&status, &space));
             last_slow_log = Instant::now();
         }
@@ -340,9 +353,34 @@ pub fn run(
 }
 
 fn install_signal_handlers(control: Arc<Control>) -> Result<()> {
+    // ctrlc with the `termination` feature covers SIGINT, SIGTERM and SIGHUP
+    // (so an SSH disconnect also triggers the graceful, checkpointed stop).
     ctrlc::set_handler(move || control.bump_interrupt())
         .context("failed to install interrupt handler")?;
     Ok(())
+}
+
+/// Unix extra signals: SIGUSR1 = pause, SIGUSR2 = resume.
+#[cfg(unix)]
+fn spawn_usr_signal_thread(control: Arc<Control>) {
+    use signal_hook::consts::signal::{SIGUSR1, SIGUSR2};
+    use signal_hook::iterator::Signals;
+
+    let Ok(mut signals) = Signals::new([SIGUSR1, SIGUSR2]) else {
+        return; // best effort — the other control paths still work
+    };
+    std::thread::Builder::new()
+        .name("wr-signals".into())
+        .spawn(move || {
+            for sig in signals.forever() {
+                match sig {
+                    SIGUSR1 => control.request_pause(),
+                    SIGUSR2 => control.request_resume(),
+                    _ => {}
+                }
+            }
+        })
+        .ok();
 }
 
 fn spawn_control_watcher(control: Arc<Control>, state_file: PathBuf) {

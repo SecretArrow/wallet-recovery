@@ -71,6 +71,10 @@ Tests and checks (all wired into CI, see [`ci.yml`](../.github/workflows/ci.yml)
 5. On success the app posts a high-priority **"Password Found"** notification and writes the
    password to `password.txt` under
    `Android/data/io.github.secretarrow.walletrecovery/files/Documents/`.
+6. Progress is **crash-safe**: the native engine auto-saves its checkpoint every ~5 s while
+   running. If the app is force-stopped, killed by the system or crashes, restarting it (or
+   the service restarting itself, `START_STICKY`) resumes from the last auto-save — at most
+   one interval of work is lost, never the whole run.
 
 ## Notification channels
 

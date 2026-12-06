@@ -12,12 +12,21 @@
 //!   `stopped`; a later `Engine::new` with the same state file resumes.
 //! - Found: the discovering worker records the password, flips the state to
 //!   `found`, stops the others and persists the state file immediately.
+//! - Crash safety: while running, an autosave thread rewrites the state file
+//!   every `EngineConfig::checkpoint_interval` (default 5 s, zero disables),
+//!   so a crash, `kill -9` or force-stop costs at most one interval of work.
+//!   Autosave persists the literal state `running`, which `Engine::new` maps
+//!   back to `paused` ("process died mid-run" = resumable). Checkpoint
+//!   indices are clamped to the spawn floor (the cursor position when the
+//!   workers were spawned) so a mid-run snapshot can never point past
+//!   unverified work.
+
+use std::path::{Path, PathBuf};
 
 use crate::generator::SearchSpace;
 use crate::state::{compute_fingerprint, timestamp_now, StateFile, WalletState, STATE_VERSION};
 use crate::wallet::WalletTarget;
 use crate::{WrError, WrResult};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -71,6 +80,9 @@ pub struct EngineConfig {
     pub workers: usize,
     /// 0 = [`DEFAULT_BATCH_SIZE`].
     pub batch_size: u32,
+    /// Autosave cadence while running: a background thread rewrites the
+    /// state file every `interval`, so a crash, kill or force-stop costs at
+    /// most one interval of work. `Duration::ZERO` disables autosave.
     pub checkpoint_interval: Duration,
     /// When set, checkpoints are written here.
     pub state_file: Option<PathBuf>,
@@ -125,6 +137,11 @@ struct Inner {
     // work distribution
     cursor: Mutex<u128>,
     worker_pos: Mutex<Vec<u128>>,
+    /// Crash-safe floor for checkpoints: the cursor position when the current
+    /// worker generation was spawned. Until every worker has published a
+    /// position, a persist must fall back to this floor — never to `cursor`,
+    /// which jumps ahead by whole claimed-but-unverified batches.
+    spawn_floor: Mutex<u128>,
     /// Latest candidate each worker is testing (display only). One mutex per
     /// worker: writers never contend with each other, only with the status
     /// reader (which locks each slot for a microsecond).
@@ -144,6 +161,8 @@ struct Inner {
     /// Serializes state-file writes (worker `found` persist can race with
     /// checkpoint/stop persists from other threads).
     persist_lock: Mutex<()>,
+    /// The autosave (crash-protection) thread and its cancel flag, if armed.
+    autosave: Mutex<Option<(JoinHandle<()>, Arc<AtomicBool>)>>,
 }
 
 pub struct Engine {
@@ -214,6 +233,7 @@ impl Engine {
             park_mutex: Mutex::new(()),
             park_cv: Condvar::new(),
             cursor: Mutex::new(next_index),
+            spawn_floor: Mutex::new(next_index),
             worker_pos: Mutex::new(vec![u128::MAX; workers]),
             current: (0..workers).map(|_| Mutex::new(Vec::new())).collect(),
             state: Mutex::new(state),
@@ -231,6 +251,7 @@ impl Engine {
             handles: Mutex::new(Vec::new()),
             fingerprint,
             persist_lock: Mutex::new(()),
+            autosave: Mutex::new(None),
         });
 
         Ok(Self {
@@ -297,6 +318,9 @@ impl Engine {
             }
             self.spawn_workers()?;
         }
+        // Crash protection: (re)arm the periodic checkpoint thread. Cheap no-op
+        // when there is no state file or autosave is disabled.
+        self.start_autosave();
         // Wake parked workers (resume from pause).
         self.inner.pause.store(false, Ordering::SeqCst);
         self.inner.stop.store(false, Ordering::SeqCst);
@@ -322,6 +346,14 @@ impl Engine {
             let mut slots = self.inner.worker_pos.lock().unwrap();
             *slots = vec![u128::MAX; self.workers];
         }
+        // Crash-safe checkpoint floor: whatever the cursor says now — the
+        // resume point of this run. Checkpoints taken before the workers
+        // publish their first positions fall back to this floor, never to the
+        // cursor (already advanced past claimed-but-unverified batches).
+        {
+            let floor = *self.inner.cursor.lock().unwrap();
+            *self.inner.spawn_floor.lock().unwrap() = floor;
+        }
         // Reset the display slots so stale candidates from a previous run
         // are not shown before the new workers publish their first sample.
         for slot in &self.inner.current {
@@ -341,6 +373,35 @@ impl Engine {
             self.inner.alive.fetch_add(1, Ordering::SeqCst);
         }
         Ok(())
+    }
+
+    /// Ensure exactly one autosave thread is running (a previous generation
+    /// from before a pause is joined first). No-op without a state file or
+    /// when `checkpoint_interval` is zero.
+    fn start_autosave(&self) {
+        let mut slot = self.inner.autosave.lock().unwrap();
+        if let Some((handle, cancel)) = slot.take() {
+            cancel.store(true, Ordering::SeqCst);
+            let _ = handle.join();
+        }
+        if self.cfg.state_file.is_none() || self.cfg.checkpoint_interval.is_zero() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let inner = Arc::clone(&self.inner);
+        let cfg = Arc::clone(&self.cfg);
+        let interval = self.cfg.checkpoint_interval;
+        match std::thread::Builder::new()
+            .name("wr-autosave".into())
+            .spawn(move || autosave_loop(inner, cfg, interval, thread_cancel))
+        {
+            Ok(handle) => *slot = Some((handle, cancel)),
+            Err(_) => {
+                let mut err = self.inner.error.lock().unwrap();
+                *err = Some("failed to spawn the autosave thread".into());
+            }
+        }
     }
 
     /// Alias of [`Engine::start`] (identical semantics).
@@ -521,6 +582,12 @@ impl std::fmt::Debug for Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // Stop the autosave thread first so no `running` snapshot can land
+        // after the final checkpoint written below.
+        if let Some((handle, cancel)) = self.inner.autosave.lock().unwrap().take() {
+            cancel.store(true, Ordering::SeqCst);
+            let _ = handle.join();
+        }
         self.inner.stop.store(true, Ordering::SeqCst);
         self.inner.pause.store(false, Ordering::SeqCst);
         self.inner.park_cv.notify_all();
@@ -531,6 +598,18 @@ impl Drop for Engine {
         };
         for h in handles {
             let _ = h.join();
+        }
+        // The caller dropped a running engine without stopping it (JNI
+        // destroy, a panicking host, ...): persist one final resumable
+        // checkpoint. Terminal and stopped states already persisted theirs.
+        if self.state() == EngineState::Running {
+            self.accumulate_elapsed();
+            {
+                let mut st = self.inner.state.lock().unwrap();
+                *st = EngineState::Paused;
+            }
+            let _ = persist_state(&self.inner, &self.cfg, None);
+            self.inner.state_cv.notify_all();
         }
     }
 }
@@ -594,8 +673,12 @@ fn worker_loop(inner: Arc<Inner>, cfg: Arc<EngineConfig>, batch: u64, id: usize)
             }
             if cfg.target.verify(&buf) {
                 publish_current(&inner, id, &buf);
-                report_found(&inner, &cfg, &buf);
+                // Publish the finder's position BEFORE report_found: the
+                // found-persist inside report_found (and any status poll that
+                // observes the `found` state) must already see it, otherwise
+                // the checkpoint falls back to the spawn floor.
                 publish_pos(&inner, id, Some(i + 1));
+                report_found(&inner, &cfg, &buf);
                 break 'outer;
             }
             i += 1;
@@ -616,7 +699,11 @@ fn worker_loop(inner: Arc<Inner>, cfg: Arc<EngineConfig>, batch: u64, id: usize)
 fn publish_pos(inner: &Inner, id: usize, pos: Option<u128>) {
     if let Some(p) = pos {
         let mut slots = inner.worker_pos.lock().unwrap();
-        if p > slots[id] {
+        // `u128::MAX` is the "nothing published yet" sentinel: the plain
+        // monotonic-max check (`p > slots[id]`) can never fire against it, so
+        // positions were silently dropped and checkpoints fell back to the
+        // cursor (ahead of verified work — a resume could skip candidates).
+        if slots[id] == u128::MAX || p > slots[id] {
             slots[id] = p;
         }
     }
@@ -699,24 +786,32 @@ fn report_found(inner: &Inner, cfg: &EngineConfig, password: &[u8]) {
 
 fn maybe_exhausted(inner: &Inner, cfg: &EngineConfig) {
     let alive = inner.alive.load(Ordering::SeqCst);
-    if alive == 0 && !inner.stop.load(Ordering::SeqCst) {
-        let mut st = inner.state.lock().unwrap();
-        if *st == EngineState::Running {
-            // Persist BEFORE flipping the shared state (same reasoning as
-            // `report_found`).
-            let _ = persist_state(inner, cfg, Some(EngineState::Exhausted));
-            *st = EngineState::Exhausted;
-            drop(st);
-            {
-                let mut started = inner.started_at.lock().unwrap();
-                if let Some(t) = started.take() {
-                    let ms = t.elapsed().as_millis() as u64;
-                    inner.accumulated_ms.fetch_add(ms, Ordering::Relaxed);
-                }
-            }
-            inner.state_cv.notify_all();
+    if alive != 0 || inner.stop.load(Ordering::SeqCst) {
+        return; // workers remain, or a stop/found already owns the transition
+    }
+    if !matches!(*inner.state.lock().unwrap(), EngineState::Running) {
+        return;
+    }
+    // Persist BEFORE flipping the shared state (same reasoning as
+    // `report_found`). The state lock is NOT held across the persist: it
+    // would invert the lock order against `persist_state`
+    // (persist_lock -> state) and could deadlock with a concurrent
+    // `report_found` checkpoint.
+    let _ = persist_state(inner, cfg, Some(EngineState::Exhausted));
+    let mut st = inner.state.lock().unwrap();
+    if *st != EngineState::Running {
+        return; // pause() won the race; the exhaustion is already on disk
+    }
+    *st = EngineState::Exhausted;
+    drop(st);
+    {
+        let mut started = inner.started_at.lock().unwrap();
+        if let Some(t) = started.take() {
+            let ms = t.elapsed().as_millis() as u64;
+            inner.accumulated_ms.fetch_add(ms, Ordering::Relaxed);
         }
     }
+    inner.state_cv.notify_all();
 }
 
 fn checkpoint(inner: &Inner) -> u128 {
@@ -724,8 +819,15 @@ fn checkpoint(inner: &Inner) -> u128 {
         let slots = inner.worker_pos.lock().unwrap();
         slots.iter().copied().min().unwrap_or(u128::MAX)
     };
+    // Crash-safe: while no worker has published a position yet, fall back to
+    // the spawn floor (where this run started) — never to `cursor`, which is
+    // already ahead by claimed-but-unverified batches. Once a worker has
+    // published, the minimum published position is itself a safe resume
+    // point (unpublished workers hold batches that start above it), so it is
+    // used as-is.
+    let floor = *inner.spawn_floor.lock().unwrap();
     if m == u128::MAX {
-        *inner.cursor.lock().unwrap()
+        floor
     } else {
         m
     }
@@ -739,12 +841,27 @@ fn persist_state(
     let Some(path) = &cfg.state_file else {
         return Ok(());
     };
-    // Serialize writers: tmp+rename is atomic only against a single writer.
-    let _guard = inner.persist_lock.lock().unwrap();
+    // Resolve the state name BEFORE taking the persist lock: the lock order
+    // is persist_lock -> state (the autosave tick checks the state while
+    // holding the persist lock), so nesting the state lock inside the
+    // persist lock here could deadlock.
     let state_name = match forced_state {
         Some(s) => s.name(),
         None => (*inner.state.lock().unwrap()).name(),
     };
+    // Serialize writers: tmp+rename is atomic only against a single writer.
+    let _guard = inner.persist_lock.lock().unwrap();
+    persist_locked(inner, cfg, state_name, path)
+}
+
+/// Build and atomically write the state file. The caller holds
+/// `persist_lock` (or is the only live thread).
+fn persist_locked(
+    inner: &Inner,
+    cfg: &EngineConfig,
+    state_name: &str,
+    path: &Path,
+) -> WrResult<()> {
     let sf = StateFile {
         version: STATE_VERSION,
         fingerprint: inner.fingerprint.clone(),
@@ -760,6 +877,52 @@ fn persist_state(
     sf.save(path)
 }
 
+/// Crash-protection loop: rewrite the state file every `interval` while the
+/// search is running, so a crash, `kill -9` or force-stop costs at most one
+/// interval of work. Exits on its own once the state stops being `running`
+/// (those transitions persist their own final checkpoint) or when the cancel
+/// flag is set (next generation / `Drop`).
+fn autosave_loop(
+    inner: Arc<Inner>,
+    cfg: Arc<EngineConfig>,
+    interval: Duration,
+    cancel: Arc<AtomicBool>,
+) {
+    let tick = Duration::from_millis(50);
+    let mut next_save = Instant::now() + interval;
+    loop {
+        while Instant::now() < next_save {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(tick.min(next_save.saturating_duration_since(Instant::now())));
+        }
+        if cancel.load(Ordering::SeqCst) || !autosave_tick(&inner, &cfg) {
+            return;
+        }
+        next_save = Instant::now() + interval;
+    }
+}
+
+/// One autosave attempt. Returns `false` when the loop should stop (the
+/// engine is no longer running — that transition wrote its own final
+/// checkpoint). The state is re-checked *under* the persist lock so a stale
+/// `running` snapshot can never overwrite a newer `stopped`/`found` write.
+fn autosave_tick(inner: &Inner, cfg: &EngineConfig) -> bool {
+    let Some(path) = cfg.state_file.clone() else {
+        return false;
+    };
+    let _guard = inner.persist_lock.lock().unwrap();
+    if !matches!(*inner.state.lock().unwrap(), EngineState::Running) {
+        return false;
+    }
+    if let Err(e) = persist_locked(inner, cfg, EngineState::Running.name(), &path) {
+        let mut err = inner.error.lock().unwrap();
+        *err = Some(format!("autosave checkpoint failed: {e}"));
+    }
+    true
+}
+
 fn elapsed_ms(inner: &Inner) -> u64 {
     let acc = inner.accumulated_ms.load(Ordering::Relaxed);
     let active = {
@@ -771,7 +934,66 @@ fn elapsed_ms(inner: &Inner) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::display_candidate;
+    use super::*;
+
+    /// Build an `Inner` directly for lock-free checkpoint logic tests.
+    fn inner_with(spawn_floor: u128, cursor: u128, worker_pos: &[u128]) -> Inner {
+        Inner {
+            pause: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            parked: AtomicUsize::new(0),
+            alive: AtomicUsize::new(0),
+            park_mutex: Mutex::new(()),
+            park_cv: Condvar::new(),
+            cursor: Mutex::new(cursor),
+            spawn_floor: Mutex::new(spawn_floor),
+            worker_pos: Mutex::new(worker_pos.to_vec()),
+            current: worker_pos.iter().map(|_| Mutex::new(Vec::new())).collect(),
+            state: Mutex::new(EngineState::Running),
+            state_cv: Condvar::new(),
+            started_at: Mutex::new(None),
+            accumulated_ms: AtomicU64::new(0),
+            tried: AtomicU64::new(0),
+            rate: Mutex::new(RateStats {
+                last_t: Instant::now(),
+                last_tried: 0,
+                ewma: 0.0,
+            }),
+            found: Mutex::new(None),
+            error: Mutex::new(None),
+            handles: Mutex::new(Vec::new()),
+            fingerprint: String::new(),
+            persist_lock: Mutex::new(()),
+            autosave: Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn checkpoint_falls_back_to_the_spawn_floor_not_the_cursor() {
+        // Fresh spawn: no worker has published a position yet (all u128::MAX)
+        // but the cursor already advanced past claimed-but-unverified batches.
+        // A checkpoint taken now must resume from the spawn floor, never from
+        // the cursor — otherwise a crash right here would skip candidates.
+        let inner = inner_with(1000, 5000, &[u128::MAX, u128::MAX]);
+        assert_eq!(checkpoint(&inner), 1000);
+        // No workers at all: same fallback.
+        let inner = inner_with(1000, 5000, &[]);
+        assert_eq!(checkpoint(&inner), 1000);
+    }
+
+    #[test]
+    fn checkpoint_is_the_minimum_published_position() {
+        // Once workers publish, the checkpoint is their minimum — even while
+        // other workers have not published yet (unpublished workers hold
+        // batches that start above every published position).
+        let inner = inner_with(1000, 5000, &[2400, u128::MAX, 1800]);
+        assert_eq!(checkpoint(&inner), 1800);
+        // A published position below the floor cannot happen in practice
+        // (workers start at the floor); if it ever did, resuming from it
+        // would only redo work, never skip it.
+        let inner = inner_with(1000, 5000, &[400]);
+        assert_eq!(checkpoint(&inner), 400);
+    }
 
     #[test]
     fn display_candidate_passes_printable_chars_through() {
